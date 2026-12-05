@@ -19,6 +19,7 @@
       --placeholder: #738885;
       --primary: #c9d8cf;
       --primary-foreground: #0c141a;
+      --warning: #e5a967;
     }
 
     html.light {
@@ -32,6 +33,7 @@
       --placeholder: #788d88;
       --primary: #2d4a44;
       --primary-foreground: #f6f8f4;
+      --warning: #9a5b13;
     }
 
     *, *::before, *::after {
@@ -313,7 +315,7 @@
         </svg>
       </div>
       <div class="text-sm font-medium text-[var(--foreground)]">Drop audio files to add to Shizuka</div>
-      <div class="text-xs text-[var(--muted-foreground)] mt-1">MP3, WAV, OGG, M4A, FLAC · Saved locally in your browser</div>
+      <div class="text-xs text-[var(--muted-foreground)] mt-1">MP3, WAV, OGG, M4A, FLAC · Up to 50 MB/file · Saved locally in your browser</div>
     </div>
   </div>
 
@@ -496,7 +498,7 @@
           </div>
           <div class="min-w-0 flex-1">
             <div class="text-xs font-medium text-[var(--foreground)]">Import Your Own Music</div>
-            <div class="text-xs text-[var(--muted-foreground)] truncate">Click or drag MP3, WAV, OGG, M4A here</div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">MP3, WAV, OGG, M4A · Up to 50 MB/file, 250 MB total</div>
           </div>
         </button>
 
@@ -524,6 +526,18 @@
               </button>
             </div>
           </div>
+
+          <!-- Local Storage Usage Meter -->
+          <div id="custom-storage-meter" class="mb-2.5">
+            <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)] mb-1">
+              <span id="custom-storage-label">Local storage</span>
+              <span id="custom-storage-usage" class="tabular-nums">0 MB / 250 MB</span>
+            </div>
+            <div class="w-full h-[3px] rounded-full overflow-hidden" style="background-color: color-mix(in srgb, var(--border) 65%, transparent);">
+              <div id="custom-storage-bar" class="h-full rounded-full transition-[width,background-color] duration-300 ease-out" style="width: 0%; background-color: var(--primary);"></div>
+            </div>
+          </div>
+
           <div id="custom-tracks-list" class="space-y-1.5"></div>
         </div>
 
@@ -883,6 +897,22 @@
     // =========================================================================
     // 1b. Persistent Browser Audio Store (IndexedDB with In-Memory Fallback)
     // =========================================================================
+    const CUSTOM_AUDIO_LIMITS = {
+      maxFileBytes: 50 * 1024 * 1024,    // 50 MB per file (protects RAM during decodeAudioData)
+      maxTotalBytes: 250 * 1024 * 1024,  // 250 MB total saved library budget
+      maxTracks: 50                      // 50 tracks max
+    };
+
+    function isQuotaExceededError(err) {
+      if (!err) return false;
+      return (
+        err.name === 'QuotaExceededError' ||
+        err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+        err.code === 22 ||
+        err.code === 1014
+      );
+    }
+
     class CustomTrackStore {
       constructor() {
         this.dbName = 'shizuka_custom_music_v1';
@@ -945,16 +975,38 @@
       }
 
       add(record) {
-        this.memStore.set(record.id, record);
-        if (!this.persistent || !this.db) return Promise.resolve(true);
+        if (!this.persistent || !this.db) {
+          this.memStore.set(record.id, record);
+          return Promise.resolve({ ok: true, persisted: false });
+        }
         return new Promise((resolve) => {
+          let settled = false;
+          let lastError = null;
+          const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+          };
           try {
             const tx = this.db.transaction(this.storeName, 'readwrite');
-            tx.objectStore(this.storeName).put(record);
-            tx.oncomplete = () => resolve(true);
-            tx.onerror = () => resolve(false);
-          } catch (_) {
-            resolve(false);
+            const req = tx.objectStore(this.storeName).put(record);
+            req.onerror = (e) => {
+              lastError = req.error || (e && e.target && e.target.error) || null;
+            };
+            tx.oncomplete = () => {
+              this.memStore.set(record.id, record);
+              finish({ ok: true, persisted: true });
+            };
+            tx.onerror = () => {
+              const err = tx.error || req.error || lastError;
+              finish({ ok: false, persisted: false, reason: isQuotaExceededError(err) ? 'quota' : 'error' });
+            };
+            tx.onabort = () => {
+              const err = tx.error || req.error || lastError;
+              finish({ ok: false, persisted: false, reason: isQuotaExceededError(err) ? 'quota' : 'error' });
+            };
+          } catch (err) {
+            finish({ ok: false, persisted: false, reason: isQuotaExceededError(err) ? 'quota' : 'error' });
           }
         });
       }
@@ -987,6 +1039,21 @@
             resolve(false);
           }
         });
+      }
+
+      async getStorageEstimate() {
+        try {
+          if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+            const est = await navigator.storage.estimate();
+            return {
+              usage: typeof est.usage === 'number' && Number.isFinite(est.usage) ? est.usage : null,
+              quota: typeof est.quota === 'number' && Number.isFinite(est.quota) ? est.quota : null
+            };
+          }
+        } catch (_) {
+          // Ignore unsupported or restricted StorageManager API
+        }
+        return { usage: null, quota: null };
       }
     }
 
@@ -3836,6 +3903,9 @@
     const elSeekDuration = document.getElementById('seek-duration');
     const elCustomTracksSection = document.getElementById('custom-tracks-section');
     const elCustomTracksHeading = document.getElementById('custom-tracks-heading');
+    const elCustomStorageLabel = document.getElementById('custom-storage-label');
+    const elCustomStorageUsage = document.getElementById('custom-storage-usage');
+    const elCustomStorageBar = document.getElementById('custom-storage-bar');
     const elBtnLoopMode = document.getElementById('btn-loop-mode');
     const elBtnClearCustom = document.getElementById('btn-clear-custom');
     const elCustomTracksList = document.getElementById('custom-tracks-list');
@@ -3863,6 +3933,8 @@
     let breathStartMs = 0;
     let isSeeking = false;
     let dragCounter = 0;
+    let isImporting = false;
+    let storageEstimateSeq = 0;
 
     function formatClock(sec) {
       if (!Number.isFinite(sec) || sec < 0) return '00:00';
@@ -3870,6 +3942,25 @@
       const mins = Math.floor(s / 60);
       const rem = s % 60;
       return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+
+    function getTrackBytes(track) {
+      if (!track) return 0;
+      if (typeof track.size === 'number' && Number.isFinite(track.size) && track.size >= 0) {
+        return track.size;
+      }
+      return track.blob && typeof track.blob.size === 'number' ? track.blob.size : 0;
+    }
+
+    function getLibraryBytes(list) {
+      return (list || []).reduce((sum, track) => sum + getTrackBytes(track), 0);
+    }
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+      const mb = bytes / (1024 * 1024);
+      if (mb < 0.1) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
     }
 
     function prettifyTitle(filename) {
@@ -4078,6 +4169,34 @@
     elBtnPresetPrev.addEventListener('click', () => stepPreset(-1));
     elBtnPresetNext.addEventListener('click', () => stepPreset(1));
 
+    function updateStorageUI() {
+      const usedBytes = getLibraryBytes(customTrackList);
+      const maxBytes = CUSTOM_AUDIO_LIMITS.maxTotalBytes;
+      const pct = Math.min(100, (usedBytes / maxBytes) * 100);
+      const nearLimit = pct >= 85 || customTrackList.length >= CUSTOM_AUDIO_LIMITS.maxTracks;
+
+      elCustomStorageLabel.textContent = customStore.persistent ? 'Local storage' : 'Session memory (not persisted)';
+      elCustomStorageUsage.textContent = `${formatBytes(usedBytes)} / ${formatBytes(maxBytes)}`;
+      elCustomStorageBar.style.width = `${pct.toFixed(1)}%`;
+      elCustomStorageBar.style.backgroundColor = nearLimit ? 'var(--warning)' : 'var(--primary)';
+      elCustomStorageUsage.style.color = nearLimit ? 'var(--warning)' : '';
+
+      if (customStore.persistent) {
+        const seq = ++storageEstimateSeq;
+        customStore.getStorageEstimate().then((est) => {
+          if (seq !== storageEstimateSeq) return;
+          if (est.quota !== null && est.usage !== null) {
+            const browserFree = Math.max(0, est.quota - est.usage);
+            if (browserFree < 25 * 1024 * 1024) {
+              elCustomStorageLabel.textContent = `Local storage · ${formatBytes(browserFree)} browser free`;
+              elCustomStorageUsage.style.color = 'var(--warning)';
+              elCustomStorageBar.style.backgroundColor = 'var(--warning)';
+            }
+          }
+        });
+      }
+    }
+
     // Custom Track Rendering, Import & Removal
     function renderCustomTracks() {
       elCustomTracksList.innerHTML = '';
@@ -4086,7 +4205,7 @@
         elTrackPanelSubtitle.textContent = 'Import your own audio or choose a built-in synth';
       } else {
         elCustomTracksSection.classList.remove('hidden');
-        elCustomTracksHeading.textContent = `My Music (${customTrackList.length})`;
+        elCustomTracksHeading.textContent = `My Music (${customTrackList.length}/${CUSTOM_AUDIO_LIMITS.maxTracks})`;
         elTrackPanelSubtitle.textContent = `${customTrackList.length} custom ${customTrackList.length === 1 ? 'track' : 'tracks'} + 6 built-in synths`;
 
         customTrackList.forEach((track) => {
@@ -4104,7 +4223,10 @@
 
           const durSpan = document.createElement('span');
           durSpan.className = 'tabular-nums opacity-75 shrink-0';
-          durSpan.textContent = formatClock(track.duration);
+          const bytes = getTrackBytes(track);
+          durSpan.textContent = bytes > 0
+            ? `${formatBytes(bytes)} · ${formatClock(track.duration)}`
+            : formatClock(track.duration);
 
           btn.appendChild(titleSpan);
           btn.appendChild(durSpan);
@@ -4126,82 +4248,167 @@
           elCustomTracksList.appendChild(row);
         });
       }
+      updateStorageUI();
       syncPresetUI();
     }
 
     function removeCustomTrack(id) {
       customTrackList = customTrackList.filter((t) => t.id !== id);
-      customStore.remove(id);
+      customStore.remove(id).then(() => updateStorageUI());
       audioEngine.unregisterCustomTrack(id);
       if (appState.preset === id) {
         const fallback = customTrackList[0]?.id || 'kyoto';
         selectPreset(fallback);
       }
+      showImportStatus('');
       renderCustomTracks();
       updateSeekUI();
     }
 
-    function showImportStatus(msg) {
+    function showImportStatus(msg, isWarning = false) {
       if (!msg) {
         elImportStatus.classList.add('hidden');
         elImportStatus.textContent = '';
+        elImportStatus.style.color = '';
       } else {
         elImportStatus.textContent = msg;
+        elImportStatus.style.color = isWarning ? 'var(--warning)' : '';
         elImportStatus.classList.remove('hidden');
       }
     }
 
     async function importAudioFiles(fileList) {
+      if (isImporting) return;
       const files = Array.from(fileList || []).filter(Boolean);
       if (files.length === 0) return;
-      dismissHint();
-      showImportStatus(`Importing ${files.length} ${files.length === 1 ? 'file' : 'files'}...`);
 
-      let addedCount = 0;
-      let firstAddedId = null;
+      isImporting = true;
+      try {
+        dismissHint();
+        showImportStatus(`Importing ${files.length} ${files.length === 1 ? 'file' : 'files'}...`, false);
 
-      for (const file of files) {
-        try {
-          const arrBuf = await file.arrayBuffer();
-          const decoded = await audioEngine.decodeFileMetadata(arrBuf);
-          const id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          const blob = new Blob([arrBuf], { type: file.type || 'audio/mpeg' });
-          const record = {
-            id,
-            name: prettifyTitle(file.name),
-            fileName: file.name,
-            mimeType: blob.type,
-            size: blob.size,
-            duration: decoded.duration,
-            createdAt: Date.now() + addedCount,
-            blob
-          };
-          await customStore.add(record);
-          customTrackList.push(record);
-          audioEngine.registerCustomTrack(record, addedCount === 0 ? decoded.buffer : null);
-          if (!firstAddedId) firstAddedId = id;
-          addedCount++;
-        } catch (_) {
-          // Skip files that cannot be decoded as audio
+        let usedBytes = getLibraryBytes(customTrackList);
+        let addedCount = 0;
+        let allPersisted = true;
+        let firstAddedId = null;
+        let skippedTrackLimit = 0;
+        let skippedTooLarge = 0;
+        let skippedLibraryLimit = 0;
+        let skippedQuota = 0;
+        let skippedDecode = 0;
+        let skippedStorageError = 0;
+
+        for (const file of files) {
+          if (customTrackList.length >= CUSTOM_AUDIO_LIMITS.maxTracks) {
+            skippedTrackLimit++;
+            continue;
+          }
+          if (file.size > CUSTOM_AUDIO_LIMITS.maxFileBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          if (usedBytes + file.size > CUSTOM_AUDIO_LIMITS.maxTotalBytes) {
+            skippedLibraryLimit++;
+            continue;
+          }
+          try {
+            const arrBuf = await file.arrayBuffer();
+            if (arrBuf.byteLength > CUSTOM_AUDIO_LIMITS.maxFileBytes) {
+              skippedTooLarge++;
+              continue;
+            }
+            if (usedBytes + arrBuf.byteLength > CUSTOM_AUDIO_LIMITS.maxTotalBytes) {
+              skippedLibraryLimit++;
+              continue;
+            }
+            const decoded = await audioEngine.decodeFileMetadata(arrBuf);
+            const id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const blob = new Blob([arrBuf], { type: file.type || 'audio/mpeg' });
+            const record = {
+              id,
+              name: prettifyTitle(file.name),
+              fileName: file.name,
+              mimeType: blob.type,
+              size: blob.size,
+              duration: decoded.duration,
+              createdAt: Date.now() + addedCount,
+              blob
+            };
+            const saveResult = await customStore.add(record);
+            if (!saveResult.ok) {
+              if (saveResult.reason === 'quota') {
+                skippedQuota++;
+                break;
+              }
+              skippedStorageError++;
+              continue;
+            }
+            customTrackList.push(record);
+            usedBytes += getTrackBytes(record);
+            allPersisted = allPersisted && saveResult.persisted;
+            audioEngine.registerCustomTrack(record, addedCount === 0 ? decoded.buffer : null);
+            if (!firstAddedId) firstAddedId = id;
+            addedCount++;
+          } catch (_) {
+            skippedDecode++;
+          }
         }
-      }
 
-      renderCustomTracks();
+        renderCustomTracks();
 
-      if (addedCount > 0 && firstAddedId) {
-        selectPreset(firstAddedId);
-        if (!audioEngine.isPlaying) {
-          audioEngine.start().then((playing) => {
-            syncPlayUI(playing);
+        const notes = [];
+        if (skippedQuota > 0) notes.push('browser storage is full');
+        if (skippedTooLarge > 0) {
+          notes.push(`${skippedTooLarge} over ${formatBytes(CUSTOM_AUDIO_LIMITS.maxFileBytes)} file limit`);
+        }
+        if (skippedLibraryLimit > 0) {
+          notes.push(`${skippedLibraryLimit} exceeded ${formatBytes(CUSTOM_AUDIO_LIMITS.maxTotalBytes)} library limit`);
+        }
+        if (skippedTrackLimit > 0) {
+          notes.push(`max ${CUSTOM_AUDIO_LIMITS.maxTracks} tracks reached`);
+        }
+        if (skippedDecode > 0) {
+          notes.push(`${skippedDecode} unsupported audio`);
+        }
+        if (skippedStorageError > 0) {
+          notes.push(`${skippedStorageError} failed to save`);
+        }
+
+        if (addedCount > 0 && firstAddedId) {
+          selectPreset(firstAddedId);
+          if (!audioEngine.isPlaying) {
+            audioEngine.start().then((playing) => {
+              syncPlayUI(playing);
+              updateSeekUI();
+            });
+          } else {
             updateSeekUI();
-          });
+          }
+          if (notes.length > 0) {
+            showImportStatus(`Added ${addedCount} ${addedCount === 1 ? 'track' : 'tracks'} · Skipped: ${notes.join(', ')}`, true);
+          } else {
+            const storageNote = allPersisted ? 'Saved locally' : 'In-memory session';
+            showImportStatus(`Added ${addedCount} ${addedCount === 1 ? 'track' : 'tracks'} · ${storageNote}`, false);
+          }
         } else {
-          updateSeekUI();
+          let errMsg;
+          if (skippedQuota > 0) {
+            errMsg = 'Browser storage is full — remove older tracks to save new ones.';
+          } else if (skippedTooLarge > 0 && notes.length === 1) {
+            errMsg = `File too large (max ${formatBytes(CUSTOM_AUDIO_LIMITS.maxFileBytes)} per track).`;
+          } else if (skippedLibraryLimit > 0 && notes.length === 1) {
+            errMsg = `Library storage limit reached (${formatBytes(CUSTOM_AUDIO_LIMITS.maxTotalBytes)} max) — remove older tracks first.`;
+          } else if (skippedTrackLimit > 0 && notes.length === 1) {
+            errMsg = `Library limit reached (max ${CUSTOM_AUDIO_LIMITS.maxTracks} tracks) — remove older tracks first.`;
+          } else if (skippedDecode > 0 && notes.length === 1) {
+            errMsg = 'Could not decode audio. Try MP3, WAV, OGG, or M4A.';
+          } else {
+            errMsg = `Could not import: ${notes.join(' · ')}.`;
+          }
+          showImportStatus(errMsg, true);
         }
-        const storageNote = customStore.persistent ? 'Saved locally' : 'In-memory session';
-        showImportStatus(`Added ${addedCount} ${addedCount === 1 ? 'track' : 'tracks'} · ${storageNote}`);
-      } else {
-        showImportStatus('Could not decode audio. Try MP3, WAV, OGG, or M4A.');
+      } finally {
+        isImporting = false;
       }
     }
 
@@ -4222,7 +4429,7 @@
 
     elBtnClearCustom.addEventListener('click', () => {
       customTrackList = [];
-      customStore.clear();
+      customStore.clear().then(() => updateStorageUI());
       audioEngine.clearCustomTracks();
       if (!PRESETS[appState.preset]) {
         selectPreset('kyoto');

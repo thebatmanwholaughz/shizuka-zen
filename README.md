@@ -12,7 +12,7 @@ A self-contained, zero-build static web app featuring reactive canvas scenes, pr
 
 - Click **Music Library** in the top-right header (or press `L`, or click the track name in the bottom dock), then click **Import Your Own Music**.
 - You can also **drag and drop** `.mp3`, `.wav`, `.ogg`, `.m4a`, or `.flac` files directly onto the page.
-- Imported tracks are saved locally in your browser (`IndexedDB`) so they stay available across refreshes, and mix seamlessly with **Flowing Brook**, **Soft Rain**, **Mountain Wind**, and **Warm Noise**.
+- Imported tracks are saved locally in your browser (`IndexedDB`, up to 50 MB per file and 250 MB / 50 tracks total, with browser quota handling and a storage usage meter in the Music Library) so they stay available across refreshes, and mix seamlessly with **Flowing Brook**, **Soft Rain**, **Mountain Wind**, and **Warm Noise**.
 
 ## Keyboard Shortcuts
 
