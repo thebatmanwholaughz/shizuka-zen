@@ -527,6 +527,34 @@
           <div id="custom-tracks-list" class="space-y-1.5"></div>
         </div>
 
+        <!-- Create Your Own Song (Suno Referral Link) -->
+        <a
+          id="link-create-song"
+          href="https://suno.com/invite/@explosivebroadway3974"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="w-full rounded-xl px-3.5 py-2 mb-3.5 border border-[var(--card-border)] hover:border-[var(--primary)] flex items-center justify-between gap-2.5 text-left transition-colors group"
+          style="background-color: color-mix(in srgb, var(--secondary) 32%, transparent);"
+        >
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-[var(--primary)]" style="background-color: color-mix(in srgb, var(--primary) 16%, transparent);">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" />
+                <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+              </svg>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-[var(--foreground)] group-hover:text-[var(--primary)] transition-colors">Create your own song</div>
+              <div class="text-xs text-[var(--muted-foreground)] truncate">Generate custom AI music on Suno, then import it here</div>
+            </div>
+          </div>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-[var(--muted-foreground)] group-hover:text-[var(--primary)] transition-colors" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </a>
+
         <!-- Built-in Synth Styles -->
         <div class="pt-3 border-t border-[var(--card-border)]">
           <div class="text-xs font-medium text-[var(--muted-foreground)] mb-2">Built-in Zen Synth (6)</div>
@@ -1007,6 +1035,8 @@
         this._noteTimer = null;
         this._dropletTimer = null;
         this._bubbleTimer = null;
+        this._chimeMuteTimer = null;
+        this._presetToken = 0;
         this._lastNoteIdx = 4;
         this._chordIdx = 0;
 
@@ -1018,6 +1048,10 @@
         this.analyser = null;
 
         this.musicBus = null;
+        this.musicReverbSend = null;
+        this.musicDelaySend = null;
+        this.ambientBus = null;
+        this.ambientReverbSend = null;
         this.reverbSend = null;
         this.delaySend = null;
         this.convolver = null;
@@ -1153,6 +1187,22 @@
         this.musicBus.connect(this.musicAnalyser);
         this.musicAnalyser.connect(this.masterInput);
 
+        this.musicReverbSend = ctx.createGain();
+        this.musicReverbSend.gain.value = this.levels.music;
+        this.musicReverbSend.connect(this.reverbSend);
+
+        this.musicDelaySend = ctx.createGain();
+        this.musicDelaySend.gain.value = this.levels.music;
+        this.musicDelaySend.connect(this.delaySend);
+
+        this.ambientBus = ctx.createGain();
+        this.ambientBus.gain.value = 0.0;
+        this.ambientBus.connect(this.masterInput);
+
+        this.ambientReverbSend = ctx.createGain();
+        this.ambientReverbSend.gain.value = 0.0;
+        this.ambientReverbSend.connect(this.reverbSend);
+
         // Ambient Layer Buses
         this._buildAmbientLayers();
         this._buildBinauralLayer();
@@ -1262,8 +1312,8 @@
         rainWash.connect(rainWashGain);
         rainWashGain.connect(this.rainGain);
 
-        this.rainGain.connect(this.masterInput);
-        this.rainGain.connect(this.reverbSend);
+        this.rainGain.connect(this.ambientBus);
+        this.rainGain.connect(this.ambientReverbSend);
 
         rainSrc1.start(0);
         rainSrc2.start(0, 1.8);
@@ -1324,8 +1374,8 @@
         windPan2.connect(windSwell);
 
         windSwell.connect(this.windGain);
-        this.windGain.connect(this.masterInput);
-        this.windGain.connect(this.reverbSend);
+        this.windGain.connect(this.ambientBus);
+        this.windGain.connect(this.ambientReverbSend);
 
         windSrc.start(0, 0.7);
         windLfo1.start();
@@ -1345,7 +1395,7 @@
         brownFilter.frequency.value = 320;
         brownSrc.connect(brownFilter);
         brownFilter.connect(this.brownGain);
-        this.brownGain.connect(this.masterInput);
+        this.brownGain.connect(this.ambientBus);
 
         brownSrc.start(0);
         this.ambientSources.push(brownSrc);
@@ -1436,8 +1486,8 @@
         babbleAmpR.connect(babblePanR);
         babblePanR.connect(this.streamGain);
 
-        this.streamGain.connect(this.masterInput);
-        this.streamGain.connect(this.reverbSend);
+        this.streamGain.connect(this.ambientBus);
+        this.streamGain.connect(this.ambientReverbSend);
 
         streamBedSrc.start(0, 0.4);
         streamBabbleSrc.start(0, 2.4);
@@ -1647,7 +1697,13 @@
         return this.ctx.resume().then(() => {
           const now = this.ctx.currentTime;
           this.isPlaying = true;
+          if (this._chimeMuteTimer) {
+            clearTimeout(this._chimeMuteTimer);
+            this._chimeMuteTimer = null;
+          }
           this.masterGain.gain.setTargetAtTime(this.levels.master, now, 0.45);
+          this.ambientBus.gain.setTargetAtTime(1.0, now, 0.35);
+          this.ambientReverbSend.gain.setTargetAtTime(1.0, now, 0.35);
           this._scheduleNextDroplet(900);
           this._scheduleNextStreamBubble(500);
           this.setBinaural(this.binauralMode);
@@ -1667,6 +1723,7 @@
       stop() {
         this.isPlaying = false;
         ++this._loadToken;
+        ++this._presetToken;
         if (this._noteTimer) {
           clearTimeout(this._noteTimer);
           this._noteTimer = null;
@@ -1682,6 +1739,8 @@
         if (!this.ctx || !this.initialized) return;
         const now = this.ctx.currentTime;
         this.masterGain.gain.setTargetAtTime(0.0, now, 0.35);
+        this.ambientBus.gain.setTargetAtTime(0.0, now, 0.25);
+        this.ambientReverbSend.gain.setTargetAtTime(0.0, now, 0.25);
         this._stopCustomSource(now, true);
         this._stopDrone(now);
       }
@@ -1702,6 +1761,8 @@
           this.masterGain.gain.setTargetAtTime(this.levels.master, now, 0.08);
         } else if (key === 'music') {
           this.musicBus.gain.setTargetAtTime(this.levels.music * 0.9, now, 0.08);
+          this.musicReverbSend.gain.setTargetAtTime(this.levels.music, now, 0.08);
+          this.musicDelaySend.gain.setTargetAtTime(this.levels.music, now, 0.08);
         } else if (key === 'stream') {
           this.streamGain.gain.setTargetAtTime(this.levels.stream * 0.48, now, 0.1);
         } else if (key === 'rain') {
@@ -1718,6 +1779,7 @@
           this.currentPreset = presetKey;
           this.activeCustomId = presetKey;
           this._customPauseOffset = 0;
+          ++this._presetToken;
           if (this.isPlaying && this.ctx) {
             if (this._noteTimer) {
               clearTimeout(this._noteTimer);
@@ -1734,6 +1796,7 @@
         this.activeCustomId = null;
         this._customPauseOffset = 0;
         ++this._loadToken;
+        ++this._presetToken;
         if (this.isPlaying && this.ctx) {
           this._stopCustomSource(this.ctx.currentTime, false);
           this.masterFilter.frequency.setTargetAtTime(7500, this.ctx.currentTime, 0.2);
@@ -1783,7 +1846,7 @@
 
         droneLP.connect(droneMaster);
         droneMaster.connect(this.musicBus);
-        droneMaster.connect(this.reverbSend);
+        droneMaster.connect(this.musicReverbSend);
 
         const oscs = [lfo];
         preset.drone.forEach((freq, idx) => {
@@ -1860,6 +1923,8 @@
 
       _playGenerativePhrase() {
         const preset = PRESETS[this.currentPreset];
+        if (!preset) return;
+        const genToken = this._presetToken;
         const freq = this._pickScaleNote();
         const pan = (Math.random() * 1.1) - 0.55;
         const vel = 0.24 + Math.random() * 0.22;
@@ -1872,7 +1937,7 @@
           if (preset.primaryVoice === 'flute' && Math.random() < 0.36) {
             const freq2 = this._pickScaleNote();
             setTimeout(() => {
-              if (this.isPlaying) this.playFluteBreath(freq2, vel * 0.65, -pan * 0.5);
+              if (this.isPlaying && this._presetToken === genToken) this.playFluteBreath(freq2, vel * 0.65, -pan * 0.5);
             }, 950 + Math.random() * 650);
           }
         } else if (preset.primaryVoice === 'guqin') {
@@ -1880,7 +1945,7 @@
           if (Math.random() < 0.30) {
             const freq2 = this._pickScaleNote();
             setTimeout(() => {
-              if (this.isPlaying) this.playGuqinPluck(freq2, vel * 0.68, -pan * 0.55);
+              if (this.isPlaying && this._presetToken === genToken) this.playGuqinPluck(freq2, vel * 0.68, -pan * 0.55);
             }, 420 + Math.random() * 480);
           }
         } else if (preset.primaryVoice === 'rhodes' && preset.chords) {
@@ -1889,7 +1954,7 @@
           this.playRhodesChord(chord, vel * 0.85, pan * 0.4);
           if (Math.random() < 0.52) {
             setTimeout(() => {
-              if (this.isPlaying) {
+              if (this.isPlaying && this._presetToken === genToken) {
                 const topFreq = freq < 260 ? freq * 2 : freq;
                 this.playFeltTone(topFreq, vel * 0.36, -pan * 0.65);
               }
@@ -1900,7 +1965,7 @@
           if (Math.random() < 0.42) {
             const freq2 = this._pickScaleNote();
             setTimeout(() => {
-              if (this.isPlaying) this.playKalimba(freq2, vel * 0.72, -pan * 0.7);
+              if (this.isPlaying && this._presetToken === genToken) this.playKalimba(freq2, vel * 0.72, -pan * 0.7);
             }, 240 + Math.random() * 280);
           }
         } else if (preset.primaryVoice === 'koto') {
@@ -1908,7 +1973,7 @@
           if (Math.random() < 0.34) {
             const freq2 = this._pickScaleNote();
             setTimeout(() => {
-              if (this.isPlaying) this.playKotoPluck(freq2, vel * 0.75, -pan * 0.6);
+              if (this.isPlaying && this._presetToken === genToken) this.playKotoPluck(freq2, vel * 0.75, -pan * 0.6);
             }, 260 + Math.random() * 340);
           }
         } else {
@@ -2008,7 +2073,7 @@
         };
       }
 
-      playSingingBowl(freq, vel = 0.35, pan = 0) {
+      playSingingBowl(freq, vel = 0.35, pan = 0, bypassMusicBus = false) {
         if (!this.ensureContext()) return;
         if (this.ctx.state === 'suspended') this.ctx.resume();
         const ctx = this.ctx;
@@ -2020,8 +2085,13 @@
         panner.pan.value = Math.max(-1, Math.min(1, pan));
 
         voiceGain.connect(panner);
-        panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
+        if (bypassMusicBus) {
+          panner.connect(this.masterInput);
+          panner.connect(this.reverbSend);
+        } else {
+          panner.connect(this.musicBus);
+          panner.connect(this.musicReverbSend);
+        }
 
         const partials = [
           { ratio: 1.0, amp: 0.52, dec: 8.0 },
@@ -2098,8 +2168,8 @@
         filter.connect(env);
         env.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
-        panner.connect(this.delaySend);
+        panner.connect(this.musicReverbSend);
+        panner.connect(this.musicDelaySend);
 
         osc1.start(now);
         osc2.start(now);
@@ -2158,8 +2228,8 @@
         filter.connect(env);
         env.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
-        panner.connect(this.delaySend);
+        panner.connect(this.musicReverbSend);
+        panner.connect(this.musicDelaySend);
 
         osc1.start(now);
         osc2.start(now);
@@ -2227,7 +2297,7 @@
 
         env.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
+        panner.connect(this.musicReverbSend);
 
         osc.start(now);
         vib.start(now);
@@ -2302,8 +2372,8 @@
         filter.connect(env);
         env.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
-        panner.connect(this.delaySend);
+        panner.connect(this.musicReverbSend);
+        panner.connect(this.musicDelaySend);
 
         osc1.start(now);
         osc2.start(now);
@@ -2349,7 +2419,7 @@
         chordFilter.connect(tremoloGain);
         tremoloGain.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
+        panner.connect(this.musicReverbSend);
 
         tremLfo.start(now);
         tremLfo.stop(now + dur + 0.6);
@@ -2451,8 +2521,8 @@
         filter.connect(env);
         env.connect(panner);
         panner.connect(this.musicBus);
-        panner.connect(this.reverbSend);
-        panner.connect(this.delaySend);
+        panner.connect(this.musicReverbSend);
+        panner.connect(this.musicDelaySend);
 
         osc1.start(now);
         osc2.start(now);
@@ -2472,26 +2542,46 @@
         this._emitNote(freq, vel, 'kalimba', pan);
       }
 
+      _schedulePausedChimeFade(delayMs) {
+        if (this._chimeMuteTimer) clearTimeout(this._chimeMuteTimer);
+        this._chimeMuteTimer = setTimeout(() => {
+          this._chimeMuteTimer = null;
+          if (!this.isPlaying && this.ctx) {
+            this.masterGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.8);
+          }
+        }, delayMs);
+      }
+
+      ringBowl(freq = 293.66, vel = 0.45) {
+        if (!this.ensureContext()) return;
+        this.ctx.resume().then(() => {
+          const wasStopped = !this.isPlaying;
+          const now = this.ctx.currentTime;
+          if (wasStopped) {
+            this.ambientBus.gain.setTargetAtTime(0.0, now, 0.01);
+            this.ambientReverbSend.gain.setTargetAtTime(0.0, now, 0.01);
+            this.masterGain.gain.setTargetAtTime(Math.max(0.45, this.levels.master), now, 0.05);
+            this._schedulePausedChimeFade(8000);
+          }
+          this.playSingingBowl(freq, vel, 0, true);
+        });
+      }
+
       playCompletionChime() {
         if (!this.ensureContext()) return;
         this.ctx.resume().then(() => {
           const wasStopped = !this.isPlaying;
           const now = this.ctx.currentTime;
           if (wasStopped) {
+            this.ambientBus.gain.setTargetAtTime(0.0, now, 0.01);
+            this.ambientReverbSend.gain.setTargetAtTime(0.0, now, 0.01);
             this.masterGain.gain.setTargetAtTime(Math.max(0.4, this.levels.master), now, 0.06);
+            this._schedulePausedChimeFade(9000);
           }
           // Peaceful ascending D4 -> A4 -> D5 bowl cadence
-          this.playSingingBowl(293.66, 0.42, -0.25);
-          setTimeout(() => this.playSingingBowl(440.00, 0.38, 0.25), 700);
-          setTimeout(() => this.playSingingBowl(587.33, 0.35, 0.0), 1450);
-
-          if (wasStopped) {
-            setTimeout(() => {
-              if (!this.isPlaying && this.ctx) {
-                this.masterGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.8);
-              }
-            }, 8500);
-          }
+          this.playSingingBowl(293.66, 0.42, -0.25, true);
+          setTimeout(() => this.playSingingBowl(440.00, 0.38, 0.25, true), 700);
+          setTimeout(() => this.playSingingBowl(587.33, 0.35, 0.0, true), 1450);
         });
       }
 
@@ -2878,8 +2968,6 @@
         }
 
         // Update drifting pond petals with gentle wind/stream flow and ripple crest nudges
-        const wSafe = Math.max(400, this.width);
-        const hSafe = Math.max(400, this.height);
         for (const p of this.pondPetals) {
           const px = p.x * this.width;
           const py = p.y * this.height;
@@ -2904,8 +2992,6 @@
           if (p.x < -0.05) p.x = 1.05;
           if (p.y > 1.05) p.y = -0.05;
           if (p.y < -0.05) p.y = 1.05;
-          void wSafe;
-          void hSafe;
         }
 
         // Update Mist & Rain
@@ -3656,6 +3742,12 @@
 
     const prefersLight = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches;
 
+    function clampPct(val, fallback) {
+      return typeof val === 'number' && Number.isFinite(val)
+        ? Math.max(0, Math.min(100, Math.round(val)))
+        : fallback;
+    }
+
     const appState = {
       preset: PRESETS[rawPreset] ? rawPreset : 'kyoto',
       scene: SCENES[saved.scene] ? saved.scene : 'ripples',
@@ -3665,12 +3757,12 @@
       intention: typeof saved.intention === 'string' ? saved.intention : '',
       loopOne: Boolean(saved.loopOne),
       mixer: {
-        master: typeof saved.mixer?.master === 'number' ? saved.mixer.master : 75,
-        music: typeof saved.mixer?.music === 'number' ? saved.mixer.music : 78,
-        stream: typeof saved.mixer?.stream === 'number' ? saved.mixer.stream : 40,
-        rain: typeof saved.mixer?.rain === 'number' ? saved.mixer.rain : 15,
-        wind: typeof saved.mixer?.wind === 'number' ? saved.mixer.wind : 20,
-        brown: typeof saved.mixer?.brown === 'number' ? saved.mixer.brown : 10
+        master: clampPct(saved.mixer?.master, 75),
+        music: clampPct(saved.mixer?.music, 78),
+        stream: clampPct(saved.mixer?.stream, 40),
+        rain: clampPct(saved.mixer?.rain, 15),
+        wind: clampPct(saved.mixer?.wind, 20),
+        brown: clampPct(saved.mixer?.brown, 10)
       }
     };
 
@@ -3867,6 +3959,7 @@
     }
 
     function updateSeekUI() {
+      if (document.hidden) return;
       if (!audioEngine.isCustomTrack(appState.preset)) {
         elCustomNowPlaying.classList.add('hidden');
         return;
@@ -4294,21 +4387,7 @@
     // Mindfulness Bowl Chime Trigger
     elBtnChime.addEventListener('click', () => {
       dismissHint();
-      const wasOff = !audioEngine.isPlaying;
-      audioEngine.ensureContext();
-      if (wasOff && audioEngine.ctx) {
-        audioEngine.ctx.resume().then(() => {
-          audioEngine.masterGain.gain.setTargetAtTime(Math.max(0.45, audioEngine.levels.master), audioEngine.ctx.currentTime, 0.05);
-          audioEngine.playSingingBowl(293.66, 0.45, 0);
-          setTimeout(() => {
-            if (!audioEngine.isPlaying && audioEngine.ctx) {
-              audioEngine.masterGain.gain.setTargetAtTime(0.0, audioEngine.ctx.currentTime, 0.6);
-            }
-          }, 7500);
-        });
-      } else {
-        audioEngine.playSingingBowl(293.66, 0.45, 0);
-      }
+      audioEngine.ringBowl(293.66, 0.45);
       canvasEngine.emitInteraction(window.innerWidth * 0.5, window.innerHeight * 0.45, true);
     });
 
@@ -4467,9 +4546,12 @@
 
     // Keyboard Shortcuts
     document.addEventListener('keydown', (e) => {
-      const tag = document.activeElement ? document.activeElement.tagName : '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') document.activeElement.blur();
+      if (e.repeat) return;
+      const active = document.activeElement;
+      const tag = active ? active.tagName : '';
+      const isTextInput = tag === 'TEXTAREA' || (tag === 'INPUT' && active.type !== 'range');
+      if (isTextInput) {
+        if (e.key === 'Escape') active.blur();
         return;
       }
 
