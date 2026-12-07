@@ -1769,6 +1769,7 @@
             this._chimeMuteTimer = null;
           }
           this.masterGain.gain.setTargetAtTime(this.levels.master, now, 0.45);
+          this.musicBus.gain.setTargetAtTime(this.levels.music * 0.9, now, 0.25);
           this.ambientBus.gain.setTargetAtTime(1.0, now, 0.35);
           this.ambientReverbSend.gain.setTargetAtTime(1.0, now, 0.35);
           this._scheduleNextDroplet(900);
@@ -2640,6 +2641,7 @@
           const wasStopped = !this.isPlaying;
           const now = this.ctx.currentTime;
           if (wasStopped) {
+            this.musicBus.gain.setTargetAtTime(0.0, now, 0.12);
             this.ambientBus.gain.setTargetAtTime(0.0, now, 0.01);
             this.ambientReverbSend.gain.setTargetAtTime(0.0, now, 0.01);
             this.masterGain.gain.setTargetAtTime(Math.max(0.4, this.levels.master), now, 0.06);
@@ -4085,9 +4087,15 @@
         document.title = running ? `${formatted} · Shizuka` : DEFAULT_TITLE;
       },
       onComplete: () => {
+        if (audioEngine.isPlaying) {
+          audioEngine.stop();
+          syncPlayUI(false);
+          updateSeekUI();
+        }
         audioEngine.playCompletionChime();
         canvasEngine.emitInteraction(window.innerWidth * 0.5, window.innerHeight * 0.45, true);
         elSessionToast.classList.remove('toast-hidden');
+        document.title = 'Focus complete · Shizuka';
       },
       onStateChange: (running) => {
         elTimerIconPlay.classList.toggle('hidden', running);
@@ -4129,6 +4137,7 @@
 
     elBtnToastDismiss.addEventListener('click', () => {
       elSessionToast.classList.add('toast-hidden');
+      document.title = DEFAULT_TITLE;
     });
 
     // Audio Play / Pause
